@@ -1,0 +1,9 @@
+/dist/
+/node_modules/
+/playwright-report/
+/test-results/
+/.playwright-cli/
+.wflab/
+*.db
+*.db-*
+.DS_Store

@@ -1,0 +1,11 @@
+{
+  "name": "workflow-failure-lab-browser-tests",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0"
+  }
+}

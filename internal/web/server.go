@@ -1,0 +1,231 @@
+package web
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"mime"
+	"net/http"
+
+	"github.com/orivstelq/workflow-failure-lab/internal/lab"
+)
+
+//go:embed assets/*
+var assets embed.FS
+
+type handler struct {
+	store *lab.Workspace
+	host  string
+	token string
+}
+
+func New(store *lab.Workspace, host string) http.Handler {
+	key := make([]byte, 32)
+	rand.Read(key)
+	h := &handler{store, host, hex.EncodeToString(key)}
+	mux := http.NewServeMux()
+	for _, a := range []struct{ path, file, content string }{
+		{"/{$}", "index.html", "text/html; charset=utf-8"},
+		{"/app.js", "app.js", "text/javascript; charset=utf-8"},
+		{"/style.css", "style.css", "text/css; charset=utf-8"},
+		{"/trace.svg", "trace.svg", "image/svg+xml"},
+	} {
+		mux.HandleFunc("GET "+a.path, func(w http.ResponseWriter, _ *http.Request) {
+			b, err := assets.ReadFile("assets/" + a.file)
+			if err != nil {
+				h.fail(w, err)
+				return
+			}
+			w.Header().Set("Content-Type", a.content)
+			_, _ = w.Write(b)
+		})
+	}
+	mux.HandleFunc("GET /api/session", func(w http.ResponseWriter, _ *http.Request) {
+		send(w, http.StatusOK, struct {
+			Token string `json:"token"`
+		}{h.token})
+	})
+	mux.HandleFunc("GET /api/scenarios", func(w http.ResponseWriter, _ *http.Request) {
+		result, err := h.store.Scenarios()
+		h.respond(w, result, err)
+	})
+	mux.HandleFunc("GET /api/scenarios/{id}", func(w http.ResponseWriter, r *http.Request) {
+		result, err := h.store.Scenario(r.PathValue("id"))
+		h.respond(w, result, err)
+	})
+	mux.HandleFunc("GET /api/example", func(w http.ResponseWriter, _ *http.Request) {
+		result, err := lab.Example()
+		h.respond(w, result, err)
+	})
+	mux.HandleFunc("POST /api/scenarios", h.save)
+	mux.HandleFunc("GET /api/runs", func(w http.ResponseWriter, _ *http.Request) {
+		result, err := h.store.Runs()
+		h.respond(w, result, err)
+	})
+	mux.HandleFunc("POST /api/runs", h.run)
+	mux.HandleFunc("GET /api/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		result, err := h.store.Inspect(r.PathValue("id"))
+		h.respond(w, result, err)
+	})
+	mux.HandleFunc("GET /api/runs/{id}/recording", h.export)
+	mux.HandleFunc("GET /api/compare", h.compare)
+	mux.HandleFunc("POST /api/replay", h.replay)
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+		w.Header().Set("Cache-Control", "no-store")
+		origin := r.Header.Get("Origin")
+		if r.Host != h.host || origin != "" && origin != "http://"+h.host ||
+			r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+			send(w, http.StatusForbidden, problem{Error: "Request must originate from this loopback workspace."})
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if origin != "http://"+h.host || subtle.ConstantTimeCompare([]byte(r.Header.Get("X-WFLab-Token")), []byte(h.token)) != 1 {
+				send(w, http.StatusForbidden, problem{Error: "Workspace request protection rejected this request."})
+				return
+			}
+			media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+			if err != nil || media != "application/json" {
+				send(w, http.StatusUnsupportedMediaType, problem{Error: "Use application/json."})
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+type problem struct {
+	Error  string              `json:"error"`
+	Fields lab.ValidationError `json:"fields,omitempty"`
+}
+
+func send(w http.ResponseWriter, code int, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(data)
+}
+
+func (h *handler) respond(w http.ResponseWriter, result any, err error) {
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	send(w, http.StatusOK, result)
+}
+
+func (h *handler) fail(w http.ResponseWriter, err error) {
+	var fields lab.ValidationError
+	switch {
+	case errors.As(err, &fields):
+		send(w, http.StatusUnprocessableEntity, problem{err.Error(), fields})
+	case errors.Is(err, lab.ErrNotFound):
+		send(w, http.StatusNotFound, problem{Error: err.Error()})
+	case errors.Is(err, lab.ErrConflict), errors.Is(err, lab.ErrIncomplete):
+		send(w, http.StatusConflict, problem{Error: err.Error()})
+	default:
+		log.Printf("workspace request failed: %v", err)
+		send(w, http.StatusInternalServerError, problem{Error: "The workspace operation failed. Check the server log."})
+	}
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, limit int, dst any) bool {
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(limit)))
+	var large *http.MaxBytesError
+	if errors.As(err, &large) {
+		send(w, http.StatusRequestEntityTooLarge, problem{Error: "JSON request exceeds the size limit."})
+		return false
+	}
+	if err == nil {
+		err = lab.Decode(data, dst, limit)
+	}
+	if err != nil {
+		send(w, http.StatusBadRequest, problem{Error: err.Error()})
+		return false
+	}
+	return true
+}
+
+func (h *handler) save(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID       string       `json:"id"`
+		Revision int          `json:"revision"`
+		Scenario lab.Scenario `json:"scenario"`
+	}
+	if readJSON(w, r, lab.MaxScenario+1024, &req) {
+		result, err := h.store.Save(req.ID, req.Revision, req.Scenario)
+		h.respond(w, result, err)
+	}
+}
+
+func (h *handler) run(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID       string `json:"id"`
+		Revision int    `json:"revision"`
+	}
+	if !readJSON(w, r, 1024, &req) {
+		return
+	}
+	saved, err := h.store.Scenario(req.ID)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	if req.Revision != saved.Revision {
+		h.fail(w, lab.ErrConflict)
+		return
+	}
+	run, err := h.store.Run(saved.Scenario, saved.ID)
+	h.respond(w, run, err)
+}
+
+func (h *handler) export(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	data, err := h.store.Export(id)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", "wflab-"+id+".json"))
+	_, _ = w.Write(data)
+}
+
+func (h *handler) compare(w http.ResponseWriter, r *http.Request) {
+	left, err := h.store.Inspect(r.URL.Query().Get("left"))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	right, err := h.store.Inspect(r.URL.Query().Get("right"))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	send(w, http.StatusOK, lab.Compare(left, right))
+}
+
+func (h *handler) replay(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ID string `json:"id"`
+	}
+	if !readJSON(w, r, 1024, &req) {
+		return
+	}
+	data, err := h.store.Export(req.ID)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	result, err := lab.Replay(data)
+	h.respond(w, result, err)
+}

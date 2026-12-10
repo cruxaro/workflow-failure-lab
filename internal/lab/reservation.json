@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "name": "Reservation retry",
+  "input": {"sku": "R-104", "quantity": -1, "reservation": "R104-51"},
+  "workers": 2,
+  "steps": [
+    {
+      "id": "reserve-stock", "action": "increment", "target": "available",
+      "value": {"$ref": "/input/quantity"}, "policy": "non-idempotent",
+      "durationMs": 25, "timeoutMs": 100, "retryLimit": 1, "backoffMs": 20
+    },
+    {
+      "id": "record-notification", "action": "append", "target": "notifications",
+      "value": {"sku": {"$ref": "/input/sku"}, "remaining": {"$ref": "/steps/reserve-stock/value"}, "reservation": {"$ref": "/input/reservation"}},
+      "policy": "idempotent", "durationMs": 15, "timeoutMs": 100, "retryLimit": 0, "backoffMs": 0
+    }
+  ],
+  "profiles": [
+    {
+      "name": "Worker crash",
+      "faults": [{"step": "reserve-stock", "attempt": 1, "boundary": "after_commit", "kind": "crash_after_commit"}]
+    }
+  ],
+  "activeProfile": "Worker crash"
+}

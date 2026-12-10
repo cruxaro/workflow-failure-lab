@@ -1,0 +1,101 @@
+# Workflow Failure Lab
+
+## Install and start
+
+Download the archive for **macOS arm64** or **Linux amd64** and its `SHA256SUMS` from [v0.1.0](https://github.com/orivstelq/workflow-failure-lab/releases/tag/v0.1.0). In the download directory, verify the matching archive and extract it. Use the Linux filename on Linux.
+
+```sh
+archive=wflab_v0.1.0_darwin_arm64.tar.gz
+grep -F "  $archive" SHA256SUMS | shasum -a 256 -c -
+tar -xzf "$archive"
+cd "${archive%.tar.gz}"
+./wflab serve
+```
+
+Open the exact loopback URL printed by `wflab`. The default is `http://127.0.0.1:8765`. An extracted `wflab` is the complete app and runs offline. If macOS blocks the verified binary because of the download quarantine, remove that attribute from the extracted binary with `xattr -d com.apple.quarantine ./wflab`. The macOS archive is ad hoc signed.
+
+## Create, run, and compare
+
+1. Choose **New scenario** in the blank workspace, or **Import JSON** for a scenario file. Add structured input and ordered steps.
+2. Give each mutating step a target policy. To see what happens after a commit, add a named fault profile and set **Crash after target commit** on the first attempt of a step with a retry.
+3. Save and run. Select a timeline event to see the lease and any related committed target receipts.
+4. Change the target policy and run again. **Compare** shows the changed pinned settings, attempts, mutations, and first trace difference. Use **Verify replay** in the browser, or **Export recording** and run `wflab replay recording.json`.
+
+![A worker crash selected in the Warehouse intake run. The timeline shows a committed stock receipt before the lost acknowledgment, a retry, and a second mutation.](docs/run-detail.png)
+
+![Two saved Warehouse intake runs with different target policies. The run with the idempotent policy has one fewer committed mutation.](docs/compare.png)
+
+## Actions and failures
+
+| Action | Value JSON | Result available to later steps |
+| --- | --- | --- |
+| Append JSON record | Any JSON value | `{"index":1}` with the target's one-based record ordinal |
+| Increment counter | Signed 64-bit integer delta | `{"value":3}` with the new counter value |
+| Assert target value | Expected counter integer, or `{"count":1}` for the expected number of records | `{"value":1}` with the observed value or count |
+
+Counters and record collections start empty in each run. An absent counter reads as zero. Use a JSON Pointer reference such as `{"$ref":"/input/quantity"}` or `{"$ref":"/steps/reserve-stock/value"}` at any position in a step value. Earlier steps must acknowledge before their results can be used.
+
+Choose one named fault profile per run. A rule identifies a step, attempt, and boundary. The available rules are failure before action, crash after commit, response loss, duplicate delivery, and a completion delayed past timeout and retry eligibility. The retry limit counts additional attempts. Backoff is a fixed virtual delay. A late worker can outlive its lease and hold a worker slot. An exhausted step ends the workflow and leaves subsequent steps unstarted.
+
+An idempotent target scopes its operation keys to the run, defaults the key to the step ID, and returns the committed receipt on repeat delivery with identical action, target, and resolved JSON. A changed payload under an existing key fails. A non-idempotent target records each delivery as a separate mutation. The count in the UI comes from committed receipts.
+
+## Storage and replay
+
+```mermaid
+flowchart LR
+    UI[Loopback browser] --> Core[Validation and virtual-time scheduler]
+    CLI[wflab CLI] --> Core
+    Core --> Catalog[workspace.db · saved scenarios]
+    Core --> Engine[engine.db · leases, events, recording]
+    Core --> Target[effects.db · mutations and receipts]
+    Engine --> Export[Portable run recording]
+    Export --> Replay[Fresh scratch stores and evidence comparison]
+```
+
+Each run gets independent engine and target databases. The engine writes a transition and its event in one transaction. The target writes each mutation and receipt in its own transaction. The scheduler executes one logical step at a time and resolves shared timestamps in expiry, completion, and dispatch order, with insertion order within each phase. An acknowledgment uses the active attempt, token, and unexpired lease. Stale work can still commit a target mutation.
+
+The workspace defaults to the OS user config directory under `wflab`. Use `--workspace DIR` or `WFLAB_WORKSPACE` to choose another directory. On startup the app marks abandoned in-flight runs **Incomplete** and keeps the evidence both stores retained. Completed runs have a versioned snapshot and portable recording. Replay uses the pinned scenario in temporary SQLite stores and reports the first evidence difference against the recording.
+
+## Headless example
+
+The optional reservation scenario also ships as `reservation.json`. Open it from **Scenarios** or generate a fresh copy and run it.
+
+```sh
+./wflab example > scenario.json
+./wflab validate scenario.json
+./wflab run scenario.json
+./wflab list
+./wflab inspect --recording RUN_ID > recording.json
+./wflab replay recording.json
+./wflab compare LEFT_RUN_ID RIGHT_RUN_ID
+```
+
+Use `wflab list --scenarios` to find scenario IDs and `wflab run --saved SCENARIO_ID` to run one. Use `wflab inspect RUN_ID` for readable JSON with the run summary and evidence. Commands that read a JSON file accept `-` for standard input. Data commands emit JSON to stdout and errors to stderr. `wflab version` reports the release commit, Go version, and SQLite version and source ID.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Command succeeded |
+| 1 | Operational error, such as an inaccessible file or missing run |
+| 2 | Invalid CLI arguments, scenario, or recording |
+| 3 | The run finished with a terminal workflow failure. The run summary is still written to stdout. |
+| 4 | Replay recomputed different evidence. The JSON result identifies the first mismatch. |
+
+## Build and test
+
+Use Go 1.27.5. The binary embeds its browser assets and pins the CGO-free `modernc.org/sqlite` v1.64.0 driver. Both archives report SQLite 3.54.1 with its upstream source ID. [Go patch release](https://go.dev/doc/devel/release#go1.27.5) · [Driver](https://pkg.go.dev/modernc.org/sqlite@v1.64.0) · [SQLite release](https://sqlite.org/releaselog/3_54_1.html)
+
+```sh
+go vet ./...
+CGO_ENABLED=0 go test ./...
+CGO_ENABLED=1 go test -race ./...
+go mod verify
+go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+CGO_ENABLED=0 go build -trimpath -o dist/wflab ./cmd/wflab
+npm ci --ignore-scripts
+npm exec -- playwright install chromium
+npm test
+```
+
+The subprocess persistence test kills a helper after its target transaction commits and before the engine records an acknowledgment. It reopens both databases and observes the committed mutation and receipt, the persisted lease, and the missing acknowledgment. It also exercises startup recovery and incomplete-run inspection.
+
+The virtual-time tests model worker failure, response loss, duplicate delivery, lease expiry, and retries under a deterministic event order. They exercise the same SQLite stores and check which target effects those modeled events commit.
