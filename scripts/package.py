@@ -32,7 +32,9 @@ def main():
         sys.exit("Output file already exists.")
     rev=run(["git","rev-parse","HEAD"],repo).decode().strip()
     epoch=int(run(["git","show","-s","--format=%ct",rev],repo))
-    env=dict(os.environ,CGO_ENABLED="0",GOTELEMETRY="off",GOWORK="off",GOFLAGS="-mod=readonly")
+    goos,goarch=sys.argv[2].split("_")
+    env=dict(os.environ,CGO_ENABLED="0",GOTELEMETRY="off",GOWORK="off",GOFLAGS="-mod=readonly",
+             GOOS=goos,GOARCH=goarch,GOARM64="v8.0",GOAMD64="v1",GOEXPERIMENT="",GOTOOLCHAIN="local",GOENV="off")
     with tempfile.TemporaryDirectory(prefix="wflab-pkg-") as tmp:
         root=Path(tmp);src=root/"src";src.mkdir()
         # Only Git-produced entries from this repository are accepted.
@@ -49,7 +51,9 @@ def main():
         if sys.platform=="darwin":
             run(["codesign","--force","--sign","-","--timestamp=none",str(binary)],src)
             run(["codesign","--verify","--strict",str(binary)],src)
-        if json.loads(run([str(binary),"version"],src))["commit"]!=rev:sys.exit("Invalid executable revision.")
+        meta=json.loads(run([str(binary),"version"],src))
+        expected={"version":sys.argv[1][1:],"commit":rev,"os":goos,"arch":goarch,"go":"go1.27.5"}
+        if any(meta.get(k)!=v for k,v in expected.items()):sys.exit("Executable metadata disagrees with requested release.")
         goroot=Path(run(["go","env","GOROOT"],src).decode().strip())
         go_license=next(p for p in (goroot/"LICENSE",goroot.parent/"LICENSE") if p.is_file())
         notices=[b"Go standard library\n"+go_license.read_bytes()]
