@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 )
 
 const (
@@ -96,8 +95,8 @@ func Decode(data []byte, dst any, max int) error {
 	if len(data) > max {
 		return fmt.Errorf("JSON exceeds %d bytes", max)
 	}
-	if !utf8.Valid(data) {
-		return errors.New("JSON must use UTF-8")
+	if err := validateShape(data, dst); err != nil {
+		return err
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()

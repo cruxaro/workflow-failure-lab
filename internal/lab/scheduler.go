@@ -378,11 +378,11 @@ func (s *simulation) finish() (Recording, error) {
 	s.outcome.TimeMS = s.now
 	record := Recording{Version: SchemaVersion, Engine: EngineVersion, Scenario: s.scenario, Outcome: s.outcome}
 	var err error
-	record.Events, err = readEntries[Event](s.engine, "SELECT data FROM events ORDER BY seq")
+	record.Events, err = readEntries[Event](s.engine, eventRows)
 	if err != nil {
 		return record, err
 	}
-	record.Receipts, err = readEntries[Receipt](s.effects, "SELECT data FROM receipts ORDER BY seq")
+	record.Receipts, err = readEntries[Receipt](s.effects, receiptRows)
 	if err != nil {
 		return record, err
 	}
