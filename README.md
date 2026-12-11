@@ -29,6 +29,8 @@ Open the exact loopback URL printed by `wflab`. The default is `http://127.0.0.1
 
 ![Two saved Warehouse intake runs with different target policies. The run with the idempotent policy has one fewer committed mutation.](docs/compare.png)
 
+![A succeeded Warehouse intake run with a violated invariant. The expanded witness links two committed receipts.](docs/screenshots/invariant-review.png)
+
 ## Gate a workflow in CI
 
 ```sh

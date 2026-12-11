@@ -79,7 +79,12 @@ const issue = (message, success = false) => node("p", { class: `alert ${success 
 const muted = (value) => node("p", { class: "muted" }, value);
 const sources = { engine: "Engine event", simulator: "Simulator observation", target: "Committed target evidence" };
 const outcomes = { succeeded: "Succeeded", failed: "Failed", running: "Running", incomplete: "Incomplete" };
-const markers = { succeeded: "✓", failed: "×", running: "◷", incomplete: "!", engine: "○", simulator: "◇", target: "■" };
+const verdicts = { passed: "Passed", violated: "Violated", inconclusive: "Inconclusive" };
+const properties = {
+  "at-most-one-commit": "At most one commit", "ack-has-receipt": "Acknowledgment has a receipt",
+  "must-complete": "Run must complete",
+};
+const markers = { passed: "✓", violated: "×", inconclusive: "?", succeeded: "✓", failed: "×", running: "◷", incomplete: "!", engine: "○", simulator: "◇", target: "■" };
 const badge = (kind, label = outcomes[kind] ?? sources[kind]) =>
   node("span", { class: `pill ${kind}` }, node("span", { "aria-hidden": "true" }, markers[kind]), label);
 const tableCell = (value, cls = "") => node("td", { class: cls }, value);
@@ -650,7 +655,7 @@ function renderRuns(runs) {
   paint(heading("Runs", "Inspect the saved input, attempts, and outcome of each run."),
     runs.length
       ? stack(keyedFilter("Search runs", show, "Search name, ID, or status"),
-        panel("Run history", table(["Scenario", "Run ID", "Status", "Attempts", "Started", "Finished"], body, "", "Run history"), text(`${runs.length} recorded`, "muted")))
+        panel("Run history", table(["Scenario", "Run ID", "Scheduler outcome", "Attempts", "Started", "Finished"], body, "", "Run history"), text(`${runs.length} recorded`, "muted")))
       : empty("No runs yet", "Run a saved scenario to record its attempts and target effects.",
         linkButton("Open scenarios", "#scenarios", "primary")));
 }
@@ -686,9 +691,39 @@ function receiptCard(receipt) {
       text("Committed result", "label"), prettyBlock(receipt.result)));
 }
 
+function invariantPanel(review, inspect) {
+  const title = "Invariant checks";
+  if (!review || review.error) return panel(title, muted(review?.error || "Policy evaluation unavailable."));
+  const findings = review.findings;
+  const firstViolation = findings.find((finding) => finding.status === "violated");
+
+  function witnesses(label, seqs) {
+    return seqs.length && node("div", { class: "witnesses" },
+      text(label === "Event" ? "Events" : "Receipts", "label"),
+      actions(seqs.map((seq) => button(`${label} #${seq}`, (e) => inspect(label, seq, e.currentTarget),
+        "small witness", "", { "aria-controls": "event-detail" }))));
+  }
+  const rows = findings.map((finding) => node("details", { class: "finding", open: finding === firstViolation },
+    node("summary", {},
+      node("span", { class: "finding-summary" },
+        node("span", {}, text(properties[finding.kind] || finding.kind, "property-name"),
+          finding.key && node("code", { class: "subline" }, finding.key)),
+        badge(finding.status, verdicts[finding.status]))),
+    node("div", { class: "finding-evidence" },
+      finding.kind === "at-most-one-commit" && node("p", {}, finding.receiptSeqs.length === 1
+        ? "One commit recorded for this operation." : `${finding.receiptSeqs.length} commits recorded for this operation.`),
+      node("p", { class: "muted" }, "Check ID ", code(finding.id)),
+      finding.receiptSeqs.length ? witnesses("Receipt", finding.receiptSeqs) : null,
+      finding.eventSeqs.length ? witnesses("Event", finding.eventSeqs) : null,
+      !finding.receiptSeqs.length && !finding.eventSeqs.length && muted("This recording has no witnesses for this check."))));
+  return panel(title, rows, text(`Default policy v${review.policyVersion} · ${findings.length} checks`, "muted"));
+}
+
 function statGrid(run) {
   return node("dl", { class: "panel stats" },
-    [["Outcome", badge(run.outcome.status)], ["Attempts", code(run.attempts)],
+    [["Scheduler outcome", badge(run.outcome.status)],
+      ["Invariant verdict", run.review && !run.review.error ? badge(run.review.verdict, verdicts[run.review.verdict]) : "Unavailable"],
+      ["Attempts", code(run.attempts)],
       ["Committed mutations", code(run.recording.receipts.length)], ["Virtual duration", code(timeMS(run.outcome.timeMs))],
       ["Active fault profile", run.recording.scenario.activeProfile || "No faults"]]
       .map(([label, value]) => node("div", { class: "stat" }, node("dt", {}, label), node("dd", {}, value))));
@@ -723,7 +758,7 @@ function renderRun(run) {
   let selected = entries.find((event) => ["worker_crash", "response_lost", "stale_completion", "failure_before_action", "lease_timeout"].includes(event.kind)) ?? entries[0];
   let source = "", step = "", query = "";
   const rowButtons = new Map();
-  function pick(event, spoken = true) {
+  function pick(event, spoken = true, witness = null) {
     selected = event;
     for (const [entry, { row, control }] of rowButtons) {
       row.dataset.selected = String(entry === event);
@@ -733,18 +768,23 @@ function renderRun(run) {
       detail.replaceChildren(muted("Select an event to see its fields and any related receipt."));
       return;
     }
-    const related = recorded.receipts.filter((receipt) => receipt.seq === event.receipt || event.token && receipt.token === event.token);
+    const isReceipt = event.kind === "target_commit";
+    const identifier = isReceipt ? `Receipt #${event.receipt}` : `Event #${event.seq}`;
+    const related = recorded.receipts.filter((receipt) => receipt.seq === event.receipt || !isReceipt && event.token && receipt.token === event.token);
+    const detailHeading = node("h3", { tabindex: "-1" }, `${identifier} · ${eventNames[event.kind] ?? event.kind}`);
     replace(detail,
-      node("div", { class: "stack tight" }, badge(event.source), node("h3", {}, eventNames[event.kind] ?? event.kind)),
+      witness && button("Back to invariant check", () => witness.focus(), "small quiet", "back"),
+      node("div", { class: "stack tight" }, badge(event.source), detailHeading),
       describe([
         ["Virtual time", code(timeMS(event.timeMs))], ["Step", code(event.step ?? "—")],
         ["Attempt", code(event.attempt ?? "—")], ["Lease token", code(event.token ?? "—")],
         ["Worker slot", code(event.worker ?? "—")],
       ]),
       event.message && node("p", { class: "section-note" }, event.message),
-      node("h3", {}, "Related target receipts"),
+      !isReceipt && node("h3", {}, "Related target receipts"),
       related.length ? stack(related.map(receiptCard)) : muted("No committed receipt for this event."));
-    if (spoken) announce(`${eventNames[event.kind] ?? event.kind}. ${related.length} related receipts.`);
+    if (witness) detailHeading.focus();
+    else if (spoken) announce(`${identifier}. ${eventNames[event.kind] ?? event.kind}. ${related.length} related receipts.`);
   }
   function show() {
     const needle = query.trim().toLowerCase();
@@ -756,7 +796,8 @@ function renderRun(run) {
         class: "event-button", type: "button", "aria-controls": "event-detail",
         onclick: () => pick(event),
       }, eventNames[event.kind] ?? event.kind);
-      const row = tableRow(tableCell(code(timeMS(event.timeMs)), "nowrap"), tableCell(control),
+      const seqLabel = event.kind === "target_commit" ? `R${event.receipt}` : `E${event.seq}`;
+      const row = tableRow(tableCell(code(timeMS(event.timeMs)), "nowrap"), tableCell(node("div", {}, control, text(seqLabel, "subline"))),
         tableCell(badge(event.source), "nowrap"), tableCell(code(event.step ?? "—"), "wrap"), tableCell(code(event.attempt ?? "—")));
       rowButtons.set(event, { row, control });
       return row;
@@ -769,6 +810,21 @@ function renderRun(run) {
   const stepSelect = select("", [["", "All steps"], ...recorded.scenario.steps.map(({ id }) => [id, id])], (value) => { step = value; show(); });
   sourceSelect.setAttribute("aria-label", "Filter by source");
   stepSelect.setAttribute("aria-label", "Filter by step");
+  function inspect(label, seq, witness) {
+    const entry = label === "Receipt"
+      ? entries.find((e) => e.kind === "target_commit" && e.receipt === seq)
+      : entries.find((e) => e.seq === seq);
+    if (!entry) {
+      announce(`${label} #${seq} is unavailable in this recording.`);
+      return;
+    }
+    if (!rowButtons.has(entry)) {
+      query = source = step = "";
+      search.querySelector("input").value = sourceSelect.value = stepSelect.value = "";
+      show();
+    }
+    pick(entry, false, witness);
+  }
   const status = node("div", {});
   const title = heading(run.name, null, runActions(run, status));
   title.querySelector(".page-title").append(node("p", { class: "muted" },
@@ -779,6 +835,7 @@ function renderRun(run) {
     node("div", { class: "run-heading" }, title),
     status,
     run.outcome.message ? issue(run.outcome.message) : null, statGrid(run),
+    node("div", { class: "invariant-panel" }, invariantPanel(run.review, inspect)),
     node("div", { class: "detail-grid" },
       panel("Timeline", node("div", {}, node("div", { class: "timeline-controls" },
         search, node("div", { class: "field" }, sourceSelect), node("div", { class: "field" }, stepSelect)),

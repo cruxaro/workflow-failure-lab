@@ -66,3 +66,40 @@ func TestLoopbackRequestProtection(t *testing.T) {
 		t.Fatalf("oversized body: code %d", res.Code)
 	}
 }
+
+func TestRunAndReplayShareExecutionCapacity(t *testing.T) {
+	slots := make(chan struct{}, 4)
+	entered := make(chan struct{}, cap(slots))
+	release := make(chan struct{})
+	finished := make(chan struct{}, cap(slots))
+	run := limitExecutions(slots, func(w http.ResponseWriter, _ *http.Request) {
+		entered <- struct{}{}
+		<-release
+		http.Error(w, "synthetic failure", http.StatusBadRequest)
+	})
+	replay := limitExecutions(slots, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	for range cap(slots) {
+		go func() {
+			run(httptest.NewRecorder(), httptest.NewRequest("POST", "/api/runs", nil))
+			finished <- struct{}{}
+		}()
+	}
+	for range cap(slots) {
+		<-entered
+	}
+	res := httptest.NewRecorder()
+	replay(res, httptest.NewRequest("POST", "/api/replay", nil))
+	close(release)
+	for range cap(slots) {
+		<-finished
+	}
+	var body problem
+	if res.Code != http.StatusTooManyRequests || lab.Decode(res.Body.Bytes(), &body, 1024) != nil || body.Error == "" {
+		t.Fatalf("capacity response %d: %s", res.Code, res.Body)
+	}
+	res = httptest.NewRecorder()
+	replay(res, httptest.NewRequest("POST", "/api/replay", nil))
+	if res.Code != http.StatusOK {
+		t.Fatalf("slot not released after handler error: %d", res.Code)
+	}
+}

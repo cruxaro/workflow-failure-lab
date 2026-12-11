@@ -68,14 +68,12 @@ func New(store *lab.Workspace, host string) http.Handler {
 		result, err := h.store.Runs()
 		h.respond(w, result, err)
 	})
-	mux.HandleFunc("POST /api/runs", h.run)
-	mux.HandleFunc("GET /api/runs/{id}", func(w http.ResponseWriter, r *http.Request) {
-		result, err := h.store.Inspect(r.PathValue("id"))
-		h.respond(w, result, err)
-	})
+	executionSlots := make(chan struct{}, 4)
+	mux.HandleFunc("POST /api/runs", limitExecutions(executionSlots, h.run))
+	mux.HandleFunc("GET /api/runs/{id}", h.inspect)
 	mux.HandleFunc("GET /api/runs/{id}/recording", h.export)
 	mux.HandleFunc("GET /api/compare", h.compare)
-	mux.HandleFunc("POST /api/replay", h.replay)
+	mux.HandleFunc("POST /api/replay", limitExecutions(executionSlots, h.replay))
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
@@ -102,6 +100,19 @@ func New(store *lab.Workspace, host string) http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+// Run and replay share a per-server budget. Reads remain available while it is full.
+func limitExecutions(slots chan struct{}, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+			next(w, r)
+		default:
+			send(w, http.StatusTooManyRequests, problem{Error: "Run and replay capacity reached. Try again after an execution finishes."})
+		}
+	}
 }
 
 type problem struct {
@@ -186,6 +197,31 @@ func (h *handler) run(w http.ResponseWriter, r *http.Request) {
 	}
 	run, err := h.store.Run(saved.Scenario, saved.ID)
 	h.respond(w, run, err)
+}
+
+type invariantReview struct {
+	PolicyVersion int           `json:"policyVersion"`
+	Verdict       string        `json:"verdict"`
+	Findings      []lab.Finding `json:"findings"`
+	Error         string        `json:"error,omitempty"`
+}
+
+func (h *handler) inspect(w http.ResponseWriter, r *http.Request) {
+	run, err := h.store.Inspect(r.PathValue("id"))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	policy := lab.DefaultPolicy(run.Recording.Scenario)
+	findings, err := lab.Evaluate(run.Recording, policy)
+	review := invariantReview{PolicyVersion: policy.Version, Verdict: lab.FindingsVerdict(findings), Findings: findings}
+	if err != nil {
+		review.Error = err.Error()
+	}
+	send(w, http.StatusOK, struct {
+		lab.RunDetail
+		Review invariantReview `json:"review"`
+	}{run, review})
 }
 
 func (h *handler) export(w http.ResponseWriter, r *http.Request) {

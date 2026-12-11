@@ -139,11 +139,10 @@ func writeBundle(dir string, s lab.Scenario, p lab.Policy, r lab.CampaignResult)
 	}
 	manifest := map[string]string{}
 	write := func(name string, v any) error {
-		b, e := json.MarshalIndent(v, "", "  ")
+		b, e := json.Marshal(v)
 		if e != nil {
 			return e
 		}
-		b = append(b, '\n')
 		fd, e := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if e != nil {
 			return e
