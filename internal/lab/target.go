@@ -20,6 +20,10 @@ func (r runStores) apply(s Step, a attempt, now int64) (actionResult, error) {
 	if a.failure != "" {
 		return actionResult{failure: a.failure}, nil
 	}
+	budget := maxPayload
+	if !fitsPayload(a.value, &budget) {
+		return actionResult{failure: "Resolved value exceeds 8 KiB."}, nil
+	}
 	payload, err := json.Marshal(a.value)
 	if err != nil {
 		return actionResult{}, err

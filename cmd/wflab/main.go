@@ -20,7 +20,7 @@ import (
 	"github.com/orivstelq/workflow-failure-lab/internal/web"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 var commit = "development"
 
@@ -33,6 +33,8 @@ const usage = `Workflow Failure Lab
   wflab list [--workspace DIR] [--scenarios]
   wflab inspect [--workspace DIR] [--recording] RUN_ID
   wflab compare [--workspace DIR] LEFT_ID RIGHT_ID
+  wflab check [--policy POLICY.json] [--recording] INPUT.json
+  wflab campaign [--policy POLICY.json] [--seed N] [--trials N] [--shrink N] [--output NEW_DIR] SCENARIO.json
   wflab replay RECORDING.json
   wflab version
   wflab example
@@ -81,6 +83,9 @@ func execute(args []string) error {
 		return nil
 	}
 	command, rest := args[0], args[1:]
+	if command == "check" || command == "campaign" {
+		return checkCommand(command, rest)
+	}
 	f := flag.NewFlagSet(command, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	var path, saved string
@@ -180,7 +185,11 @@ func execute(args []string) error {
 			return err
 		}
 	}
-	store, err := lab.Open(path)
+	open := lab.Open
+	if command == "list" || command == "inspect" || command == "compare" {
+		open = lab.OpenReadOnly
+	}
+	store, err := open(path)
 	if err != nil {
 		return err
 	}

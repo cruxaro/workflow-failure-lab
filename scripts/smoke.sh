@@ -23,7 +23,7 @@ case "$(uname -s):$(uname -m)" in
 esac
 
 "$binary" version | jq -e --arg commit "$commit" --arg os "$os" --arg arch "$arch" '
-  .commit == $commit and .version == "0.1.0" and .os == $os and .arch == $arch and
+  .commit == $commit and .version == "0.2.0" and .os == $os and .arch == $arch and
   .go == "go1.27.5" and .sqlite == "3.54.1" and
   .sqliteSourceId == "2026-10-16 14:45:20 555e07ef33f69a0957d24d8e555b702464a131d6f1607f4c3c1e4551e8e6ca76"
 '
@@ -48,3 +48,9 @@ second=$("$binary" run --workspace "$workspace" "$checkout/idempotent.json" | jq
 "$binary" compare --workspace "$workspace" "$first" "$second" |
   jq -e '(.leftReceipts | length) == 3 and (.rightReceipts | length) == 2 and .settings[0].path == "scenario.steps[0].policy"'
 "$binary" replay "$checkout/recording.json" | jq -e '.verified'
+status=0
+"$binary" campaign --trials 2 --seed 42 --output "$checkout/witness" "$scenario" >"$checkout/report.json" || status=$?
+test "$status" = 5
+jq -e '.verdict == "violated" and .finding.receiptSeqs == [1,2]' "$checkout/report.json"
+"$binary" replay "$checkout/witness/recording.json" | jq -e '.verified'
+"$binary" check "$checkout/idempotent.json" | jq -e '.verdict == "passed"'
