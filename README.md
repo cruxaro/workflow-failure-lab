@@ -2,7 +2,7 @@
 
 ## Install and start
 
-Download the archive for **macOS arm64** or **Linux amd64** and its `SHA256SUMS` from [v0.1.0](https://github.com/orivstelq/workflow-failure-lab/releases/tag/v0.1.0). In the download directory, verify the matching archive and extract it. Use the Linux filename on Linux.
+Download the archive for **macOS arm64** or **Linux amd64** and its `SHA256SUMS` from [v0.1.0](https://github.com/cruxaro/workflow-failure-lab/releases/tag/v0.1.0). In the download directory, verify the matching archive and extract it. Use the Linux filename on Linux.
 
 ```sh
 archive=wflab_v0.1.0_darwin_arm64.tar.gz
@@ -58,15 +58,17 @@ The workspace defaults to the OS user config directory under `wflab`. Use `--wor
 
 ## Headless example
 
-The optional reservation scenario also ships as `reservation.json`. Open it from **Scenarios** or generate a fresh copy and run it.
+The optional reservation scenario also ships as `reservation.json`. Open it from **Scenarios** or generate a fresh copy and run it in an isolated workspace.
 
 ```sh
-./wflab example > scenario.json
-./wflab validate scenario.json
-./wflab run scenario.json
+work=$(mktemp -d)
+export WFLAB_WORKSPACE="$work/workspace"
+./wflab example > "$work/scenario.json"
+./wflab validate "$work/scenario.json"
+./wflab run "$work/scenario.json"
 ./wflab list
-./wflab inspect --recording RUN_ID > recording.json
-./wflab replay recording.json
+./wflab inspect --recording RUN_ID > "$work/recording.json"
+./wflab replay "$work/recording.json"
 ./wflab compare LEFT_RUN_ID RIGHT_RUN_ID
 ```
 
